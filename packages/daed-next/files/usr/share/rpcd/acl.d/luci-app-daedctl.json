@@ -1,0 +1,15 @@
+{
+	"luci-app-daedctl": {
+		"description": "Grant access to the DaeStudio service switch",
+		"read": {
+			"ubus": {
+				"luci.daedctl": [ "status" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.daedctl": [ "start", "stop", "restart" ]
+			}
+		}
+	}
+}
