@@ -1,0 +1,39 @@
+#!/bin/sh
+# Minimal LuCI RPC for the DaeStudio service switch.
+# Only status/start/stop/restart are exposed; no arbitrary command execution.
+
+case "$1" in
+list)
+	echo '{"status":{},"start":{},"stop":{},"restart":{}}'
+	;;
+call)
+	case "$2" in
+	status)
+		if /etc/init.d/daed-next status >/dev/null 2>&1; then
+			running=true
+		else
+			running=false
+		fi
+		if /etc/init.d/daed-next enabled >/dev/null 2>&1; then
+			enabled=true
+		else
+			enabled=false
+		fi
+		printf '{"running":%s,"enabled":%s}\n' "$running" "$enabled"
+		;;
+	start|stop|restart)
+		if /etc/init.d/daed-next "$2" >/tmp/luci.daedctl.log 2>&1; then
+			echo '{"ok":true}'
+		else
+			echo '{"ok":false}'
+		fi
+		;;
+	*)
+		echo '{"ok":false}'
+		;;
+	esac
+	;;
+*)
+	echo '{}'
+	;;
+esac
