@@ -1,0 +1,25 @@
+{
+	"luci-app-daedctl": {
+		"description": "Grant access to the DaeStudio service switch, logs, update check and system doctor",
+		"read": {
+			"ubus": {
+				"luci.daedctl": [
+					"status",
+					"logs_panel",
+					"logs_core",
+					"check_update",
+					"doctor"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.daedctl": [
+					"start",
+					"stop",
+					"restart"
+				]
+			}
+		}
+	}
+}
