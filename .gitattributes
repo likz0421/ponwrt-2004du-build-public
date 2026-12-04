@@ -1,0 +1,15 @@
+# The build runs on Linux and the produced files are executed on the router,
+# so every text file must be stored with LF endings regardless of the host
+# platform. Without this, a CRLF shebang makes /etc/init.d scripts fail with
+# "not found" on the device.
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+Makefile text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.config text eol=lf
+*.po text eol=lf

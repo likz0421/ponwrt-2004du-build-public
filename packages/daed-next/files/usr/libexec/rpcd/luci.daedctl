@@ -1,0 +1,371 @@
+#!/bin/sh
+# LuCI RPC backend for the DaeStudio (daed-next) service.
+#
+# Everything the LuCI page shows comes from here. It is deliberately read-mostly
+# and parameter-free: rpcd dispatches by method name only, so there is no string
+# interpolation of caller input and no way to reach an arbitrary command.
+#
+# Paths/commands honour environment overrides so the script can be exercised
+# outside the router (see packages/daed-next/tests).
+DAED_INIT="${DAED_INIT:-/etc/init.d/daed-next}"
+DAED_BIN="${DAED_BIN:-/usr/bin/daed-next}"
+DAE_BIN="${DAE_BIN:-/usr/bin/dae}"
+DAED_DATA_DIR="${DAED_DATA_DIR:-/etc/dae/daed-next}"
+DAED_CONFIG="${DAED_CONFIG:-/etc/dae/config.dae}"
+DAED_CORE_LOG="${DAED_CORE_LOG:-/var/log/dae/dae.log}"
+DAED_PANEL_PORT_HEX="${DAED_PANEL_PORT_HEX:-07E7}"
+DAED_UPDATE_REPO="${DAED_UPDATE_REPO:-skylink9119/DaeStudio}"
+
+# A JSON string body without the surrounding quotes. Log lines can contain
+# quotes, backslashes and tabs, so escaping happens here rather than relying on
+# whatever produced the line. Control characters are dropped because they are
+# not valid inside a JSON string.
+json_escape() {
+	sed -e 's/\\/\\\\/g' \
+	    -e 's/"/\\"/g' \
+	    -e 's/\t/\\t/g' \
+	    -e 's/\r//g' \
+	    | tr -d '\000-\010\013\014\016-\037'
+}
+
+# Reads lines from stdin and writes them as a JSON array body (no brackets).
+# Empty lines collapse to nothing so a trailing newline cannot produce "".
+emit_line_array() {
+	local first=1 line
+
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		if [ "$first" = "1" ]; then
+			first=0
+		else
+			printf ','
+		fi
+		printf '"%s"' "$(printf '%s' "$line" | json_escape)"
+	done
+}
+
+daed_pid() {
+	pidof daed-next 2>/dev/null | awk '{print $1; exit}'
+}
+
+# procd's own status is authoritative for "is this service running"; pidof
+# alone can still see a stale or orphaned process and make the LuCI start
+# button look disabled after a failed restart.
+service_is_running() {
+	"$DAED_INIT" status >/dev/null 2>&1
+}
+
+dae_core_pid() {
+	pidof dae 2>/dev/null | awk '{print $1; exit}'
+}
+
+# Seconds the process has been alive, from /proc/<pid>/stat starttime against
+# /proc/uptime. Anything unreadable yields an empty string, never a fake value.
+daed_uptime_seconds() {
+	local pid="$1" start up hz
+
+	[ -n "$pid" ] || return 0
+	[ -r "/proc/$pid/stat" ] || return 0
+	[ -r /proc/uptime ] || return 0
+
+	# comm (field 2) may contain spaces and parens; drop everything up to the
+	# last ") " so field 20 is the original field 22 (starttime, in jiffies).
+	start=$(awk '{ sub(/^.*\) /, ""); print $20 }' "/proc/$pid/stat" 2>/dev/null)
+	up=$(awk '{ print int($1) }' /proc/uptime 2>/dev/null)
+	[ -n "$start" ] && [ -n "$up" ] || return 0
+
+	hz=$(getconf CLK_TCK 2>/dev/null)
+	[ -n "$hz" ] && [ "$hz" -gt 0 ] 2>/dev/null || hz=100
+
+	awk -v up="$up" -v start="$start" -v hz="$hz" \
+		'BEGIN { s = up - int(start / hz); if (s < 0) s = 0; print s }'
+}
+
+format_duration() {
+	awk -v s="$1" 'BEGIN {
+		d = int(s / 86400); h = int((s % 86400) / 3600)
+		m = int((s % 3600) / 60); sec = s % 60
+		if (d > 0) printf "%d天 %02d:%02d:%02d", d, h, m, sec
+		else printf "%02d:%02d:%02d", h, m, sec
+	}'
+}
+
+# True when something is listening on the panel port. Checking the kernel's
+# socket table avoids trusting an HTTP status: a panel that is up but refusing
+# with 503 is still "listening", which is what the page needs to know.
+panel_listen_up() {
+	local f
+
+	for f in /proc/net/tcp /proc/net/tcp6; do
+		[ -r "$f" ] || continue
+		awk -v port=":$DAED_PANEL_PORT_HEX" \
+			'NR > 1 && $2 ~ port"$" && $4 == "0A" { found = 1 } END { exit !found }' "$f" \
+			&& return 0
+	done
+	return 1
+}
+
+# Same acceptance rule as upstream loadOrInitState: parseable JSON with a
+# non-empty version. jsonfilter is used only when it is actually runnable, so a
+# missing helper can never make a healthy file look invalid.
+state_file_ok() {
+	local f="$DAED_DATA_DIR/state.json" out probe
+
+	[ -f "$f" ] || return 1
+	command -v jsonfilter >/dev/null 2>&1 || return 1
+
+	probe="/tmp/.daed-rpc-probe.$$"
+	printf '%s' '{"version":"probe"}' > "$probe" 2>/dev/null || return 1
+	out=$(jsonfilter -i "$probe" -e '@.version' 2>/dev/null)
+	rm -f "$probe"
+	out="${out#\"}"; out="${out%\"}"
+	[ "$out" = "probe" ] || return 1
+
+	out=$(jsonfilter -i "$f" -e '@.version' 2>/dev/null)
+	out="${out#\"}"; out="${out%\"}"
+	case "$out" in
+		''|null|undefined) return 1 ;;
+	esac
+	return 0
+}
+
+config_file_path() {
+	local p
+
+	p=$(uci -q get dae.config.config_file 2>/dev/null)
+	[ -n "$p" ] || p="$DAED_CONFIG"
+	printf '%s' "$p"
+}
+
+# Reports whether $1 is strictly newer than $2. Only the numeric core is
+# compared; a missing or non-numeric segment counts as 0.
+version_gt() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		sub(/^v/, "", a); sub(/^v/, "", b)
+		na = split(a, A, "."); nb = split(b, B, ".")
+		n = (na > nb) ? na : nb
+		for (i = 1; i <= n; i++) {
+			ai = A[i] + 0; bi = B[i] + 0
+			if (ai > bi) { print "1"; exit }
+			if (ai < bi) { print "0"; exit }
+		}
+		print "0"
+	}'
+}
+
+daed_version() {
+	local v
+	[ -x "$DAED_BIN" ] || return 0
+	v=$("$DAED_BIN" -version 2>/dev/null | awk 'NF { print $NF; exit }')
+	printf '%s' "$v"
+}
+
+DOCTOR_FIRST=1
+
+emit_check() { # <id> <1|0> <title> <detail>
+	local ok_bool="$2" title="$3" detail="$4"
+	local ok="false"
+
+	[ "$ok_bool" = "1" ] && ok="true"
+
+	if [ "$DOCTOR_FIRST" = "1" ]; then
+		DOCTOR_FIRST=0
+	else
+		printf ','
+	fi
+	printf '{"id":"%s","ok":%s,"title":"%s","detail":"%s"}' \
+		"$1" "$ok" \
+		"$(printf '%s' "$title" | json_escape)" \
+		"$(printf '%s' "$detail" | json_escape)"
+}
+
+case "$1" in
+list)
+	cat <<'EOF'
+{"status":{},"start":{},"stop":{},"restart":{},"logs_panel":{},"logs_core":{},"check_update":{},"doctor":{}}
+EOF
+	;;
+call)
+	case "$2" in
+	status)
+		pid=$(daed_pid)
+		cpid=$(dae_core_pid)
+		ver=$(daed_version)
+		sec=$(daed_uptime_seconds "$pid")
+		cfg=$(config_file_path)
+
+		if [ -n "$sec" ]; then
+			uptime=$(format_duration "$sec")
+		else
+			uptime=""
+		fi
+
+		running=false
+		[ -n "$pid" ] && running=true
+
+		enabled=false
+		"$DAED_INIT" enabled >/dev/null 2>&1 && enabled=true
+
+		panel_up=false
+		panel_listen_up && panel_up=true
+
+		core_running=false
+		[ -n "$cpid" ] && core_running=true
+
+		cfg_ok=false
+		[ -s "$cfg" ] && cfg_ok=true
+
+		st_ok=false
+		state_file_ok && st_ok=true
+
+		healthy=false
+		if [ "$running" = "true" ] && [ "$panel_up" = "true" ] && [ "$st_ok" = "true" ]; then
+			healthy=true
+		fi
+
+		st_bytes=0
+		[ -f "$DAED_DATA_DIR/state.json" ] && st_bytes=$(wc -c < "$DAED_DATA_DIR/state.json" 2>/dev/null | tr -d ' ')
+		[ -n "$st_bytes" ] || st_bytes=0
+
+		printf '{"running":%s,"enabled":%s,"pid":"%s","uptime":"%s","version":"%s","panel_up":%s,"core_running":%s,"core_pid":"%s","config":"%s","config_ok":%s,"state_ok":%s,"state_bytes":%s,"healthy":%s}\n' \
+			"$running" "$enabled" "$pid" \
+			"$(printf '%s' "$uptime" | json_escape)" \
+			"$(printf '%s' "$ver" | json_escape)" \
+			"$panel_up" "$core_running" "$cpid" \
+			"$(printf '%s' "$cfg" | json_escape)" \
+			"$cfg_ok" "$st_ok" "$st_bytes" "$healthy"
+		;;
+	start|stop|restart)
+		# "start" is also the repair action from the LuCI page. A process that
+		# is still alive with a bad state.json keeps serving HTTP 503, and a
+		# plain procd "start" would do nothing. In that case run the init
+		# script's guard again through "restart" so state.json is archived and
+		# rebuilt before the panel is opened.
+		if [ "$2" = "start" ] && service_is_running \
+			&& { ! panel_listen_up || ! state_file_ok; }; then
+			ACTION=restart
+		else
+			ACTION="$2"
+		fi
+
+		if "$DAED_INIT" "$ACTION" >/tmp/luci.daedctl.log 2>&1; then
+			echo '{"ok":true}'
+		else
+			echo '{"ok":false}'
+		fi
+		;;
+	logs_panel)
+		printf '{"lines":['
+		{
+			logread -e daed-next 2>/dev/null || true
+		} | tail -n 200 | emit_line_array
+		printf ']}\n'
+		;;
+	logs_core)
+		printf '{"lines":['
+		if [ -r "$DAED_CORE_LOG" ]; then
+			tail -n 200 "$DAED_CORE_LOG" 2>/dev/null | emit_line_array
+		else
+			logread 2>/dev/null | grep -E 'dae(\[[0-9]+\])?:' | tail -n 200 | emit_line_array
+		fi
+		printf ']}\n'
+		;;
+	check_update)
+		current=$(daed_version)
+		body=$(wget -q -T 8 -O - \
+			--header='User-Agent: luci-app-daedctl' \
+			"https://api.github.com/repos/$DAED_UPDATE_REPO/releases/latest" 2>/dev/null)
+		latest=$(printf '%s' "$body" | jsonfilter -e '@.tag_name' 2>/dev/null)
+		url=$(printf '%s' "$body" | jsonfilter -e '@.html_url' 2>/dev/null)
+
+		err=""
+		has=false
+		if [ -z "$latest" ]; then
+			err="无法从 GitHub 获取最新版本"
+		else
+			[ "$(version_gt "$latest" "$current")" = "1" ] && has=true
+		fi
+
+		printf '{"current":"%s","latest":"%s","has_update":%s,"url":"%s","error":"%s"}\n' \
+			"$(printf '%s' "$current" | json_escape)" \
+			"$(printf '%s' "$latest" | json_escape)" \
+			"$has" \
+			"$(printf '%s' "$url" | json_escape)" \
+			"$(printf '%s' "$err" | json_escape)"
+		;;
+	doctor)
+		printf '{"checks":['
+		DOCTOR_FIRST=1
+		cfg=$(config_file_path)
+
+		if [ -x "$DAE_BIN" ]; then
+			emit_check dae-bin 1 "dae 核心" "$DAE_BIN 存在且可执行"
+		else
+			emit_check dae-bin 0 "dae 核心" "$DAE_BIN 缺失，代理无法启动"
+		fi
+
+		if [ -x "$DAED_BIN" ]; then
+			emit_check daed-bin 1 "DaeStudio 面板" "$DAED_BIN 存在且可执行"
+		else
+			emit_check daed-bin 0 "DaeStudio 面板" "$DAED_BIN 缺失"
+		fi
+
+		if [ -s "$cfg" ]; then
+			emit_check config 1 "配置文件" "$cfg 存在且非空"
+		else
+			emit_check config 0 "配置文件" "$cfg 缺失或为空"
+		fi
+
+		if [ -e /sys/kernel/btf/vmlinux ]; then
+			emit_check btf 1 "内核 BTF" "/sys/kernel/btf/vmlinux 存在"
+		else
+			emit_check btf 0 "内核 BTF" "缺少 BTF，eBPF 无法加载"
+		fi
+
+		if awk '$2 == "/sys/fs/bpf" && $3 == "bpf" { f = 1 } END { exit !f }' /proc/mounts 2>/dev/null; then
+			emit_check bpffs 1 "BPF 文件系统" "/sys/fs/bpf 已挂载"
+		else
+			emit_check bpffs 0 "BPF 文件系统" "/sys/fs/bpf 未挂载，需执行 mount -t bpf bpf /sys/fs/bpf"
+		fi
+
+		missing=""
+		[ -e /usr/share/dae/geoip.dat ] || missing="$missing geoip.dat"
+		[ -e /usr/share/dae/geosite.dat ] || missing="$missing geosite.dat"
+		if [ -z "$missing" ]; then
+			emit_check geodata 1 "GeoData" "geoip.dat 与 geosite.dat 均存在"
+		else
+			emit_check geodata 0 "GeoData" "缺少:$missing"
+		fi
+
+		if command -v jsonfilter >/dev/null 2>&1; then
+			emit_check jsonfilter 1 "jsonfilter" "可执行"
+		else
+			emit_check jsonfilter 0 "jsonfilter" "缺失，状态判断与更新解析会失效"
+		fi
+
+		use=$(df /overlay 2>/dev/null | awk 'NR == 2 { gsub(/%/, "", $5); print $5 }')
+		if [ -n "$use" ] && [ "$use" -ge 90 ] 2>/dev/null; then
+			emit_check disk 0 "存储空间" "/overlay 已使用 ${use}%"
+		elif [ -n "$use" ]; then
+			emit_check disk 1 "存储空间" "/overlay 已使用 ${use}%"
+		else
+			emit_check disk 1 "存储空间" "无法读取 /overlay 使用率"
+		fi
+
+		if panel_listen_up; then
+			emit_check panel 1 "面板端口" "2023 端口正在监听"
+		else
+			emit_check panel 0 "面板端口" "2023 端口未监听"
+		fi
+
+		printf ']}\n'
+		;;
+	*)
+		echo '{"ok":false}'
+		;;
+	esac
+	;;
+*)
+	echo '{}'
+	;;
+esac
