@@ -151,11 +151,18 @@ jobs:
           grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
             || { echo "ERROR: package ${pkg} was dropped by defconfig"; exit 1; }
         done
-        for pkg in luci-theme-argon luci-theme-bootstrap; do
+        # luci meta package always pulls bootstrap as a fallback theme; Vantage
+        # is still the baked-in default via /etc/config/luci and uci-defaults.
+        for pkg in luci-theme-argon; do
           if grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
             echo "ERROR: unexpected theme ${pkg}"; exit 1
           fi
         done
+        grep -q '^CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y$' .config \
+          || { echo "ERROR: FTTR HM2004-DU platform backend not selected"; exit 1; }
+        if grep -q '^CONFIG_FTTR_PLATFORM_FIBERHOME_AN4475_G2=y$' .config; then
+          echo "ERROR: wrong FTTR platform backend"; exit 1
+        fi
 
         [ -x package/dae/files/etc/uci-defaults/99-dae-off ] || { echo "ERROR: dae off-default missing"; exit 1; }
         [ -x package/daed-next/files/etc/uci-defaults/99-daed-next-off ] || { echo "ERROR: DaeStudio off-default missing"; exit 1; }

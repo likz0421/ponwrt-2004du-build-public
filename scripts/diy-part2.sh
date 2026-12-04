@@ -21,6 +21,14 @@ for spec in "fttr:$FTTR_COMMIT" "vantage:$VANTAGE_COMMIT"; do
   echo "$feed $(git -C "feeds/$feed" rev-parse --short HEAD)"
 done
 
+echo "==> remove recursive Kconfig dependency in openwrt-fttr feed"
+FTTR_MK=feeds/fttr/fttr/Makefile
+[ -f "$FTTR_MK" ] || { echo "ERROR: $FTTR_MK missing"; exit 1; }
+sed -i '/^[[:space:]]*depends on PACKAGE_openwrt-fttr$/d' "$FTTR_MK"
+if grep -q '^[[:space:]]*depends on PACKAGE_openwrt-fttr$' "$FTTR_MK"; then
+  echo "ERROR: FTTR Kconfig recursion still present"; exit 1
+fi
+
 echo "==> remove feed dae package (our pinned binary package owns this name)"
 rm -rf feeds/packages/net/dae
 [ ! -d feeds/packages/net/dae ] || { echo "ERROR: duplicate dae feed package still present"; exit 1; }
