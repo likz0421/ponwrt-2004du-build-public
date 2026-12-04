@@ -63,7 +63,7 @@ cp /tmp/DaeStudio/deploy/openwrt/luci.daestudio "$P/files/usr/libexec/rpcd/luci.
 cp /tmp/DaeStudio/deploy/openwrt/luci/menu.json "$P/files/usr/share/luci/menu.d/luci-app-daestudio.json"
 cp /tmp/DaeStudio/deploy/openwrt/luci/acl.json "$P/files/usr/share/rpcd/acl.d/luci-app-daed-next.json"
 cp /tmp/DaeStudio/deploy/openwrt/luci/view.js "$P/files/www/luci-static/resources/view/daed-next/main-4bbf7676.js"
-cp /tmp/DaeStudio/htdocs/luci-static/resources/daestudio/. "$P/files/www/luci-static/resources/daestudio/"
+cp -a /tmp/DaeStudio/htdocs/luci-static/resources/daestudio/. "$P/files/www/luci-static/resources/daestudio/"
 cp "$ROOT/packages/daed-next/files/etc/uci-defaults/99-daed-next-off" "$P/files/etc/uci-defaults/99-daed-next-off"
 chmod 0755 "$P/files/usr/bin/daed-next" "$P/files/etc/init.d/daed-next" \
   "$P/files/usr/libexec/rpcd/luci.daestudio" "$P/files/etc/uci-defaults/99-daed-next-off"
