@@ -8,11 +8,10 @@ cd "$ROOT/openwrt"
 
 FTTR_COMMIT="${FTTR_COMMIT:-a87def476d8322787bb5db5f9d7199269c6382f7}"
 VANTAGE_COMMIT="${VANTAGE_COMMIT:-f1f4d2c80d17e62ebc3a1a20e319f3c3594a01c3}"
-LUCI_FTTR_COMMIT="${LUCI_FTTR_COMMIT:-d4d547f0b556b4ef2847ae90aac194df7e73f9c5}"
 LAN_IP="${LAN_IP:-10.1.1.1}"
 
 echo "==> pin third-party feeds"
-for spec in "fttr:$FTTR_COMMIT" "vantage:$VANTAGE_COMMIT" "lucifttr:$LUCI_FTTR_COMMIT"; do
+for spec in "fttr:$FTTR_COMMIT" "vantage:$VANTAGE_COMMIT"; do
   feed="${spec%%:*}"
   sha="${spec#*:}"
   [ -d "feeds/$feed" ] || { echo "ERROR: feed $feed was not fetched"; exit 1; }
@@ -94,8 +93,8 @@ EOF
 chmod 0755 "$UD/99-set-dhcp-defaults"
 
 echo "==> verify source tree defaults"
-grep -q '"ssid=hanzi"' "$UD/99-set-wifi-defaults"
-grep -q '"key=hanziwawa"' "$UD/99-set-wifi-defaults"
+grep -q 'ssid=hanzi' "$UD/99-set-wifi-defaults"
+grep -q 'key=hanziwawa' "$UD/99-set-wifi-defaults"
 grep -q "sequential_ip='1'" "$UD/99-set-dhcp-defaults"
 grep -q "start='2'" "$UD/99-set-dhcp-defaults"
 grep -q "mediaurlbase='/luci-static/vantage'" "$UD/99-set-default-theme"

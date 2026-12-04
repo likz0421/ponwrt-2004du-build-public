@@ -9,6 +9,7 @@ cd "$ROOT/openwrt"
 VANTAGE_COMMIT="${VANTAGE_COMMIT:-f1f4d2c80d17e62ebc3a1a20e319f3c3594a01c3}"
 DAESTUDIO_COMMIT="${DAESTUDIO_COMMIT:-17123dc7df225a73b59773edf498ae79d80f692b}"
 APP_RUN_COMMIT="${APP_RUN_COMMIT:-a114f683c19bcac4b8c378048e94408bed183b2f}"
+LUCI_FTTR_COMMIT="${LUCI_FTTR_COMMIT:-d4d547f0b556b4ef2847ae90aac194df7e73f9c5}"
 DAE_SHA256="${DAE_SHA256:-6580029b78c7c07a9b3cff5f893701a3a3e46b99a7df68306a93b47a5c976e74}"
 DAE_VERSION="${DAE_VERSION:-2.1.3}"
 
@@ -18,7 +19,6 @@ sed -i '/^src-git.* video /d' feeds.conf.default
 echo "==> register third-party feeds"
 grep -q '^src-git fttr ' feeds.conf.default || echo 'src-git fttr https://github.com/LazuliKao/openwrt-fttr.git' >> feeds.conf.default
 grep -q '^src-git vantage ' feeds.conf.default || echo 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git' >> feeds.conf.default
-grep -q '^src-git lucifttr ' feeds.conf.default || echo 'src-git lucifttr https://github.com/LazuliKao/luci-app-fttr.git;package' >> feeds.conf.default
 cat feeds.conf.default
 
 echo "==> luci-app-run (pinned)"
@@ -35,6 +35,16 @@ else
   echo "ERROR: luci-app-run has no package Makefile"; exit 1
 fi
 grep -q 'BuildPackage' package/luci-app-run/Makefile
+
+echo "==> luci-app-fttr (pinned package branch, copied directly)"
+rm -rf /tmp/luci-app-fttr-src package/luci-app-fttr
+git clone --depth 1 --branch package https://github.com/LazuliKao/luci-app-fttr.git /tmp/luci-app-fttr-src
+git -C /tmp/luci-app-fttr-src fetch --depth 1 origin "$LUCI_FTTR_COMMIT" \
+  || { echo "ERROR: pinned luci-app-fttr commit is not fetchable"; exit 1; }
+git -C /tmp/luci-app-fttr-src checkout --detach "$LUCI_FTTR_COMMIT"
+cp -a /tmp/luci-app-fttr-src package/luci-app-fttr
+rm -rf package/luci-app-fttr/.git
+grep -q 'BuildPackage' package/luci-app-fttr/Makefile
 
 echo "==> DaeStudio panel (source-built, pinned)"
 rm -rf /tmp/DaeStudio package/daed-next
@@ -93,4 +103,5 @@ file "$P/files/usr/bin/dae" | grep -q 'aarch64' \
 echo "==> pinned source summary"
 git -C /tmp/DaeStudio rev-parse --short HEAD
 git -C /tmp/luci-app-run-src rev-parse --short HEAD
+git -C /tmp/luci-app-fttr-src rev-parse --short HEAD
 sha256sum /tmp/dae-release.tar.xz

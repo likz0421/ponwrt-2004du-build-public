@@ -163,8 +163,8 @@ jobs:
         [ -x package/base-files/files/etc/uci-defaults/99-set-dhcp-defaults ] || { echo "ERROR: DHCP defaults missing"; exit 1; }
         grep -q "sequential_ip='1'" package/base-files/files/etc/uci-defaults/99-set-dhcp-defaults
         grep -q "start='2'" package/base-files/files/etc/uci-defaults/99-set-dhcp-defaults
-        grep -q '"ssid=hanzi"' package/base-files/files/etc/uci-defaults/99-set-wifi-defaults
-        grep -q '"key=hanziwawa"' package/base-files/files/etc/uci-defaults/99-set-wifi-defaults
+        grep -q 'ssid=hanzi' package/base-files/files/etc/uci-defaults/99-set-wifi-defaults
+        grep -q 'key=hanziwawa' package/base-files/files/etc/uci-defaults/99-set-wifi-defaults
 
         echo "==> verified key settings"
         grep -E 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_(dae|daed-next|luci-theme-vantage|openwrt-fttr)' .config
