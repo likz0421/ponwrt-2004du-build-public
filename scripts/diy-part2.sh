@@ -22,6 +22,10 @@ for spec in "fttr:$FTTR_COMMIT" "vantage:$VANTAGE_COMMIT" "lucifttr:$LUCI_FTTR_C
   echo "$feed $(git -C "feeds/$feed" rev-parse --short HEAD)"
 done
 
+echo "==> remove feed dae package (our pinned binary package owns this name)"
+rm -rf feeds/packages/net/dae
+[ ! -d feeds/packages/net/dae ] || { echo "ERROR: duplicate dae feed package still present"; exit 1; }
+
 echo "==> fix ImmortalWrt rust host build (ci-llvm 404)"
 RUST_MK=feeds/packages/lang/rust/Makefile
 [ -f "$RUST_MK" ] || { echo "ERROR: $RUST_MK missing"; exit 1; }
