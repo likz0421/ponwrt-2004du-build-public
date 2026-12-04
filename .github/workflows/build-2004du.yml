@@ -1,0 +1,316 @@
+name: build-ponwrt-2004du
+
+on:
+  workflow_dispatch:
+    inputs:
+      LAN_IP:
+        description: 'LAN IP address'
+        required: true
+        type: string
+        default: '10.1.1.1'
+      UPLOAD_RELEASE:
+        description: 'Create GitHub Release after a successful build'
+        required: true
+        type: boolean
+        default: true
+
+env:
+  REPO_URL: https://github.com/pbs05/ponwrt.git
+  REPO_BRANCH: master
+  REPO_COMMIT: f6977f2947eb355b106470354feae3d14868fbdd
+  CONFIG_FILE: configs/h3c-hm2004-du.config
+  DAE_VERSION: 2.1.3
+  DAE_SHA256: 6580029b78c7c07a9b3cff5f893701a3a3e46b99a7df68306a93b47a5c976e74
+  VANTAGE_COMMIT: ad03ef833f2b2c9c449d4aee4c108980fd33bed0
+  DAESTUDIO_COMMIT: 1769fbc835026c75ba6ed38a0d424357f93cdbce
+  APP_RUN_COMMIT: a114f683c19bcac4b8c378048e94408bed183b2f
+  AIROHA_NPU_COMMIT: b83f1f512cac695c8c74d2d31ec6549c611217ed
+  FTTR_COMMIT: 53aac9993bac37be4058202e4990b88855f1c3f9
+  LUCI_FTTR_COMMIT: d4d547f0b556b4ef2847ae90aac194df7e73f9c5
+  # pon-onu-backup ships prebuilt aarch64_cortex-a53 packages from its own
+  # Release. Building the Rust sources here would add a full rust/host
+  # toolchain build to every firmware run; the release binary is static musl
+  # and its embedded version already matches the Release tag, so self-update
+  # does not try to reinstall itself.
+  PON_ONU_COMMIT: 27ac39b7c914d00a619f220af3b4b551f920ac72
+  PON_ONU_VERSION: 1.0.14
+  PON_ONU_CLI_SHA256: a4f9690099ea17779d155b1fef55bfd0589f4133f941e494b44a05605dd80846
+  PON_ONU_LUCI_SHA256: 52c8924893aefa80880957d088471213878952b498b114d777fc05be46bcdee0
+  LAN_IP: ${{ github.event.inputs.LAN_IP }}
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 360
+
+    steps:
+    - name: Checkout build repository
+      uses: actions/checkout@v4
+
+    - name: Free disk space
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: true
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        swap-storage: false
+
+    - name: Install build dependencies
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+        sudo -E apt-get -yqq update
+        sudo -E apt-get -yqq install curl dos2unix python3-netifaces libfuse-dev zip xz-utils file ccache dwarves
+        sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+        sudo -E apt-get -yqq autoremove --purge
+        sudo -E apt-get -yqq clean
+        sudo timedatectl set-timezone "$TZ"
+        df -hT
+
+    - name: Set up Go for DaeStudio
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.27.4'
+        cache: false
+
+    - name: Restore ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.ccache
+        key: ccache-ponwrt2004du-${{ env.REPO_COMMIT }}-${{ hashFiles('configs/h3c-hm2004-du.config') }}-${{ github.run_id }}
+        restore-keys: |
+          ccache-ponwrt2004du-${{ env.REPO_COMMIT }}-${{ hashFiles('configs/h3c-hm2004-du.config') }}-
+          ccache-ponwrt2004du-${{ env.REPO_COMMIT }}-
+          ccache-ponwrt2004du-
+
+    - name: Clone pinned PonWrt source
+      run: |
+        FREE_KB=$(df -Pk /mnt 2>/dev/null | awk 'NR==2 {print $4}')
+        if [ -n "${FREE_KB:-}" ] && [ "$FREE_KB" -gt 41943040 ]; then
+          BUILD_ROOT=/mnt/openwrt-build
+          sudo mkdir -p "$BUILD_ROOT"
+          sudo chown "$(id -u):$(id -g)" "$BUILD_ROOT"
+        else
+          BUILD_ROOT="$GITHUB_WORKSPACE/openwrt"
+        fi
+        echo "BUILD_ROOT=$BUILD_ROOT"
+        echo "BUILD_ROOT=$BUILD_ROOT" >> "$GITHUB_ENV"
+        git clone --depth 1 -b "$REPO_BRANCH" "$REPO_URL" "$BUILD_ROOT"
+        ln -sfn "$BUILD_ROOT" "$GITHUB_WORKSPACE/openwrt"
+        git -C openwrt fetch --depth 1 origin "$REPO_COMMIT" \
+          || { echo "ERROR: pinned PonWrt commit is not fetchable"; exit 1; }
+        git -C openwrt checkout --detach "$REPO_COMMIT"
+        git -C openwrt log -1 --oneline
+        df -hT "$(dirname "$BUILD_ROOT")"
+
+    - name: Restore build cache (toolchain, host tools, downloads)
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ env.BUILD_ROOT }}/dl
+          ${{ env.BUILD_ROOT }}/staging_dir/host
+          ${{ env.BUILD_ROOT }}/staging_dir/toolchain-aarch64_cortex-a53_gcc-14.4.0_musl
+        key: buildtree-ponwrt2004du-${{ env.REPO_COMMIT }}-${{ hashFiles('configs/h3c-hm2004-du.config') }}-${{ github.run_id }}
+        restore-keys: |
+          buildtree-ponwrt2004du-${{ env.REPO_COMMIT }}-${{ hashFiles('configs/h3c-hm2004-du.config') }}-
+          buildtree-ponwrt2004du-${{ env.REPO_COMMIT }}-
+          buildtree-ponwrt2004du-
+
+    - name: Stage third-party packages (DIY 1)
+      run: |
+        chmod +x "$GITHUB_WORKSPACE/scripts/diy-part1.sh"
+        "$GITHUB_WORKSPACE/scripts/diy-part1.sh"
+
+    - name: Update feeds
+      run: |
+        cd openwrt
+        ./scripts/feeds update -a
+
+    - name: Apply defaults and fixes (DIY 2)
+      run: |
+        chmod +x "$GITHUB_WORKSPACE/scripts/diy-part2.sh"
+        "$GITHUB_WORKSPACE/scripts/diy-part2.sh"
+
+    - name: Install feeds
+      run: |
+        cd openwrt
+        ./scripts/feeds install -a
+
+    - name: Load and verify configuration
+      run: |
+        cd openwrt
+        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+        make defconfig
+
+        grep -q '^CONFIG_TARGET_airoha_an7581=y$' .config || { echo "ERROR: wrong target"; exit 1; }
+        grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y$' .config \
+          || { echo "ERROR: h3c_hm2004-du was not selected"; exit 1; }
+        DEVICE_COUNT=$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config)
+        [ "$DEVICE_COUNT" -eq 1 ] || { echo "ERROR: expected exactly one device, got $DEVICE_COUNT"; exit 1; }
+
+        for sym in CONFIG_KERNEL_BPF_EVENTS CONFIG_KERNEL_BPF_STREAM_PARSER \
+                   CONFIG_KERNEL_KPROBES CONFIG_KERNEL_KPROBE_EVENTS \
+                   CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES \
+                   CONFIG_KERNEL_CGROUP_BPF; do
+          grep -q "^${sym}=y$" .config || { echo "ERROR: $sym is not enabled"; exit 1; }
+        done
+        grep -q '^# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set$' .config \
+          || { echo "ERROR: DEBUG_INFO_REDUCED must be off for BTF"; exit 1; }
+        for sym in CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_BPF; do
+          grep -q "^${sym}=y$" target/linux/generic/config-6.18 \
+            || { echo "ERROR: $sym missing from kernel config"; exit 1; }
+        done
+
+        for pkg in luci-theme-vantage luci-app-vantage luci-app-run openwrt-fttr \
+                   kmod-h3c-fmcs h3c-fmcs-firmware luci-app-fttr luci-app-airoha-npu \
+                   dae daed-next \
+                   v2ray-geoip v2ray-geosite kmod-sched-core kmod-sched-bpf \
+                   kmod-veth kmod-nft-queue kmod-nfnetlink-queue \
+                   luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn; do
+          grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
+            || { echo "ERROR: package ${pkg} was dropped by defconfig"; exit 1; }
+        done
+        # luci meta package always pulls bootstrap as a fallback theme; Vantage
+        # is still the baked-in default via /etc/config/luci and uci-defaults.
+        for pkg in luci-theme-argon; do
+          if grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+            echo "ERROR: unexpected theme ${pkg}"; exit 1
+          fi
+        done
+        grep -q '^CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y$' .config \
+          || { echo "ERROR: FTTR HM2004-DU platform backend not selected"; exit 1; }
+        if grep -q '^CONFIG_FTTR_PLATFORM_FIBERHOME_AN4475_G2=y$' .config; then
+          echo "ERROR: wrong FTTR platform backend"; exit 1
+        fi
+
+        [ -x package/dae/files/etc/uci-defaults/99-dae-off ] || { echo "ERROR: dae off-default missing"; exit 1; }
+        [ -x package/daed-next/files/etc/uci-defaults/99-daed-next-off ] || { echo "ERROR: DaeStudio off-default missing"; exit 1; }
+        [ -x package/daed-next/files/etc/uci-defaults/98-daed-geodata ] || { echo "ERROR: DaeStudio geodata link missing"; exit 1; }
+        [ -x package/daed-next/files/usr/libexec/rpcd/luci.daedctl ] || { echo "ERROR: DaeStudio switch RPC missing"; exit 1; }
+        grep -q 'service_is_running' package/daed-next/files/usr/libexec/rpcd/luci.daedctl \
+          || { echo "ERROR: DaeStudio start RPC lost the repair path"; exit 1; }
+        grep -q '! state_file_ok' package/daed-next/files/usr/libexec/rpcd/luci.daedctl \
+          || { echo "ERROR: DaeStudio start RPC cannot recover invalid state"; exit 1; }
+        grep -q '"title": "达发芯片状态"' package/luci-app-airoha-npu/root/usr/share/luci/menu.d/luci-app-airoha-npu.json \
+          || { echo "ERROR: NPU sidebar title not localized"; exit 1; }
+        grep -q '^PKG_VERSION:=1\.3\.1$' feeds/vantage/luci-theme-vantage/Makefile \
+          || { echo "ERROR: pinned Vantage feed is not v1.3.1"; exit 1; }
+        [ -f package/daed-next/files/usr/share/rpcd/acl.d/luci-app-daedctl.json ] || { echo "ERROR: DaeStudio switch ACL missing"; exit 1; }
+        [ -f package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js ] \
+          || { echo "ERROR: DaeStudio LuCI view missing"; exit 1; }
+        grep -q 'disabled: healthy' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+          || { echo "ERROR: DaeStudio start button can be stuck disabled"; exit 1; }
+        grep -q 'luci.daedctl' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+          || { echo "ERROR: DaeStudio view has no control RPC"; exit 1; }
+        grep -q 'check_update' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+          || { echo "ERROR: DaeStudio view lost the update check"; exit 1; }
+        grep -q 'logs_core' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+          || { echo "ERROR: DaeStudio view lost the log viewer"; exit 1; }
+        grep -q 'doctor' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+          || { echo "ERROR: DaeStudio view lost the system doctor"; exit 1; }
+        grep -q '"path": "daestudio/studio"' package/daed-next/files/usr/share/luci/menu.d/luci-app-daestudio.json \
+          || { echo "ERROR: DaeStudio menu path invalid"; exit 1; }
+        grep -q '"logs_core"' package/daed-next/files/usr/share/rpcd/acl.d/luci-app-daedctl.json \
+          || { echo "ERROR: DaeStudio ACL does not grant log access"; exit 1; }
+        grep -q '"check_update"' package/daed-next/files/usr/share/rpcd/acl.d/luci-app-daedctl.json \
+          || { echo "ERROR: DaeStudio ACL does not grant update check"; exit 1; }
+        [ ! -e package/daed-next/files/www/luci-static/resources/view/daestudio/overview.js ] \
+          || { echo "ERROR: legacy DaeStudio overview view still present"; exit 1; }
+        [ -x package/daed-next/files/etc/init.d/daed-next ] || { echo "ERROR: DaeStudio init script missing"; exit 1; }
+        grep -q 'daed_state_guard' package/daed-next/files/etc/init.d/daed-next \
+          || { echo "ERROR: DaeStudio init lost the state.json guard"; exit 1; }
+        if grep -q 'st.Version == ""' "$GITHUB_WORKSPACE/scripts/diy-part1.sh"; then
+          echo "ERROR: diy-part1 still patches DaeStudio state handling"; exit 1
+        fi
+        [ ! -e package/daed-next/files/www/luci-static/resources/view/daed-next/main-2004du-v3.js ] \
+          || { echo "ERROR: legacy DaeStudio iframe view still present"; exit 1; }
+        [ -f package/luci-app-airoha-npu/Makefile ] || { echo "ERROR: Airoha NPU manager missing"; exit 1; }
+        [ -x package/base-files/files/etc/uci-defaults/99-set-wifi-defaults ] || { echo "ERROR: wifi defaults missing"; exit 1; }
+        [ -x package/base-files/files/etc/uci-defaults/99-set-dhcp-defaults ] || { echo "ERROR: DHCP defaults missing"; exit 1; }
+        grep -q "sequential_ip='1'" package/base-files/files/etc/uci-defaults/99-set-dhcp-defaults
+        grep -q "start='2'" package/base-files/files/etc/uci-defaults/99-set-dhcp-defaults
+        grep -q 'ssid=hanzi' package/base-files/files/etc/uci-defaults/99-set-wifi-defaults
+        grep -q 'key=hanziwawa' package/base-files/files/etc/uci-defaults/99-set-wifi-defaults
+
+        echo "==> verified key settings"
+        grep -E 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_(dae|daed-next|luci-theme-vantage|openwrt-fttr)' .config
+
+    - name: Download sources
+      run: |
+        cd openwrt
+        if [ -d /mnt/openwrt-build ]; then
+          sudo mkdir -p /mnt/tmp && sudo chown "$(id -u):$(id -g)" /mnt/tmp
+          export TMPDIR=/mnt/tmp
+        fi
+        make download -j"$(nproc)"
+        find dl -size -1024c -exec ls -l {} \;
+        find dl -size -1024c -exec rm -f {} \;
+
+    - name: Build firmware
+      run: |
+        cd openwrt
+        if [ -d /mnt/openwrt-build ]; then
+          sudo mkdir -p /mnt/tmp && sudo chown "$(id -u):$(id -g)" /mnt/tmp
+          export TMPDIR=/mnt/tmp
+        fi
+        echo "$(nproc) threads"
+        export CCACHE_DIR="$HOME/.ccache"
+        export CCACHE_MAXSIZE=4G
+        ccache -M 4G >/dev/null 2>&1 || true
+        df -hT .
+        make -j"$(nproc)" || make -j1 || make -j1 V=s
+        df -hT .
+        ccache -s || true
+
+    - name: Save ccache
+      if: always()
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.ccache
+        key: ccache-ponwrt2004du-${{ env.REPO_COMMIT }}-${{ hashFiles('configs/h3c-hm2004-du.config') }}-${{ github.run_id }}
+
+    - name: Save build cache (toolchain, host tools, downloads)
+      if: success()
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ env.BUILD_ROOT }}/dl
+          ${{ env.BUILD_ROOT }}/staging_dir/host
+          ${{ env.BUILD_ROOT }}/staging_dir/toolchain-aarch64_cortex-a53_gcc-14.4.0_musl
+        key: buildtree-ponwrt2004du-${{ env.REPO_COMMIT }}-${{ hashFiles('configs/h3c-hm2004-du.config') }}-${{ github.run_id }}
+
+    - name: Collect images
+      run: |
+        cd openwrt/bin/targets/airoha/an7581
+        ls -lh
+        IMAGES=$(ls *h3c_hm2004-du* 2>/dev/null | wc -l)
+        [ "$IMAGES" -ge 1 ] || { echo "ERROR: no h3c_hm2004-du image was produced"; exit 1; }
+        mkdir -p "$GITHUB_WORKSPACE/out"
+        cp -v *h3c_hm2004-du* "$GITHUB_WORKSPACE/out/"
+        cp -v config.buildinfo feeds.buildinfo profiles.json sha256sums "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
+        cd "$GITHUB_WORKSPACE/out"
+        rm -f sha256sums-2004du.txt
+        sha256sum * > sha256sums-2004du.txt
+        echo "DATE=$(date +%Y.%m.%d-%H%M)" >> "$GITHUB_ENV"
+        ls -lh
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ponwrt-2004du-${{ github.run_number }}
+        path: out
+
+    - name: Create release
+      if: github.event.inputs.UPLOAD_RELEASE == 'true'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ponwrt-2004du-${{ env.DATE }}
+        name: PonWrt H3C HM2004-DU ${{ env.DATE }}
+        files: out/*
+        body: ''

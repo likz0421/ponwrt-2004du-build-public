@@ -1,0 +1,15 @@
+{
+  "admin/services/daestudio": {
+    "title": "DaeStudio",
+    "order": 15,
+    "action": {
+      "type": "view",
+      "path": "daestudio/studio"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-daedctl"
+      ]
+    }
+  }
+}
