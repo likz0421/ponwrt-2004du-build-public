@@ -1,0 +1,33 @@
+#!/bin/sh
+# LuCI RPC backend for the DaeStudio on/off switch.
+# The panel itself listens on :2023, but LuCI runs on :80; this bridge lets the
+# LuCI page start/stop the procd service without SSH.
+
+case "$1" in
+	list)
+		echo '{ "status": {}, "start": {}, "stop": {}, "restart": {} }'
+	;;
+	call)
+		case "$2" in
+			status)
+				if /etc/init.d/daed-next status >/dev/null 2>&1; then
+					echo '{"running":true}'
+				else
+					echo '{"running":false}'
+				fi
+			;;
+			start)
+				/etc/init.d/daed-next start >/dev/null 2>&1
+				echo '{"ok":true}'
+			;;
+			stop)
+				/etc/init.d/daed-next stop >/dev/null 2>&1
+				echo '{"ok":true}'
+			;;
+			restart)
+				/etc/init.d/daed-next restart >/dev/null 2>&1
+				echo '{"ok":true}'
+			;;
+		esac
+	;;
+esac

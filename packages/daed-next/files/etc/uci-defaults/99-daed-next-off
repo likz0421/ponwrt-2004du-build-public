@@ -1,0 +1,6 @@
+#!/bin/sh
+# DaeStudio must not auto-start after flashing. Remove the procd rc.d link;
+# the panel remains available on demand via /etc/init.d/daed-next start.
+/etc/init.d/daed-next disable >/dev/null 2>&1 || true
+rm -f /etc/rc.d/S99daed-next /etc/rc.d/K10daed-next
+exit 0
