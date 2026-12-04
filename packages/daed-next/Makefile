@@ -21,6 +21,13 @@ define Package/daed-next/description
   is disabled by default; enable it after importing nodes in the panel.
 endef
 
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Compile
+endef
+
 define Package/daed-next/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/etc/init.d $(1)/etc/config \
 		$(1)/etc/uci-defaults $(1)/usr/libexec/rpcd \

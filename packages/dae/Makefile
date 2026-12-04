@@ -26,6 +26,13 @@ define Package/dae/conffiles
 /etc/config/dae
 endef
 
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Compile
+endef
+
 define Package/dae/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/etc/init.d $(1)/etc/config $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/usr/bin/dae $(1)/usr/bin/dae
