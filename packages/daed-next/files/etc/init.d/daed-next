@@ -1,0 +1,132 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt procd init script for DaeStudio (daed-next).
+#
+# Derived from upstream deploy/openwrt/daed-next.init so that a single extra
+# step can run before the daemon starts. The procd parameters below must stay
+# identical to upstream, otherwise behaviour would drift from the panel's
+# documented deployment.
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROG="/usr/bin/daed-next"
+DATA_DIR="/etc/dae/daed-next"
+CONF_FILE="/etc/dae/config.dae"
+
+# daed-next refuses to serve when state.json exists but cannot be parsed, or
+# parses without a non-empty "version" (see loadOrInitState in internal/api).
+# Upstream then answers every request with HTTP 503 and deliberately keeps the
+# broken file, so the panel is dead until someone fixes it by hand.
+#
+# Rewriting JSON here would fight that invariant and can corrupt user data,
+# so an unusable file is moved aside instead. The next start then takes
+# upstream's own first-boot path, which re-imports /etc/dae/config.dae and
+# writes a fresh state.json. Nothing is deleted: the old file is kept next to
+# the new one as state.json.invalid-<timestamp>.
+daed_log() {
+	logger -t daed-next "$*" 2>/dev/null || true
+}
+
+# jsonfilter prints a raw value for -e, but a build may wrap strings in quotes
+# and a null value may print as the literal "null". Stripping quotes and
+# rejecting null covers every format observed in the wild.
+#
+# The probe below also verifies that the binary actually runs here. A broken or
+# unloadable jsonfilter must never make a healthy state file look invalid,
+# because that would archive working user data on every boot.
+daed_jsonfilter_usable() {
+	local probe out
+
+	probe="/tmp/.daed-state-probe.$$"
+	printf '%s' '{"version":"probe"}' > "$probe" 2>/dev/null || return 1
+	out="$(jsonfilter -i "$probe" -e '@.version' 2>/dev/null)"
+	rm -f "$probe"
+	out="${out#\"}"
+	out="${out%\"}"
+
+	[ "$out" = "probe" ]
+}
+
+daed_state_version_ok() {
+	local out
+
+	out="$(jsonfilter -i "$1" -e '@.version' 2>/dev/null)" || return 1
+	out="${out#\"}"
+	out="${out%\"}"
+
+	case "$out" in
+		''|null|undefined) return 1 ;;
+	esac
+
+	return 0
+}
+
+daed_state_guard() {
+	local f="$DATA_DIR/state.json"
+	local backup
+
+	[ -e "$f" ] || return 0
+
+	backup="$f.invalid-$(date +%Y%m%d%H%M%S)"
+
+	# A directory (or any non-regular file) can never be valid state.
+	if [ ! -f "$f" ]; then
+		if mv "$f" "$backup"; then
+			daed_log "state path is not a regular file, moved to $backup"
+		else
+			daed_log "state path is not a regular file and could not be moved"
+		fi
+		return 0
+	fi
+
+	# Without jsonfilter the file cannot be judged reliably; leave it alone.
+	if ! command -v jsonfilter >/dev/null 2>&1; then
+		daed_log "jsonfilter unavailable, state.json left untouched"
+		return 0
+	fi
+
+	# Same for a jsonfilter that exists but cannot execute.
+	if ! daed_jsonfilter_usable; then
+		daed_log "jsonfilter cannot run here, state.json left untouched"
+		return 0
+	fi
+
+	# Same acceptance rule as upstream: a non-empty version is required.
+	if daed_state_version_ok "$f"; then
+		return 0
+	fi
+
+	if mv "$f" "$backup"; then
+		daed_log "state.json unusable, moved to $backup, rebuilding from $CONF_FILE"
+	else
+		daed_log "state.json unusable and could not be moved, panel will keep returning HTTP 503"
+	fi
+	return 0
+}
+
+start_service() {
+	config_load dae
+	config_get CONF_FILE config config_file /etc/dae/config.dae
+	mkdir -p "$DATA_DIR"
+	daed_state_guard
+	procd_open_instance
+	procd_set_param command "$PROG" -listen ":2023" -data "$DATA_DIR" -config "$CONF_FILE" -dae-bin "/usr/bin/dae"
+	procd_set_param limits memlock="unlimited" nofile="1048576 1048576"
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger daestudio
+}
+
+generate_dae_config() {
+	/usr/bin/daed-next -reload-uci
+}
+
+reload_service() {
+	generate_dae_config
+}

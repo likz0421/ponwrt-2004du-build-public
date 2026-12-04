@@ -1,0 +1,12 @@
+#!/bin/sh
+# DaeStudio/dae look for geoip.dat and geosite.dat under /usr/share/dae,
+# but ImmortalWrt's v2ray-geoip / v2ray-geosite packages install them into
+# /usr/share/v2ray. Link them so the panel detects the bundled rule files
+# on first boot and does not prompt an unnecessary online download.
+mkdir -p /usr/share/dae
+for f in geoip.dat geosite.dat; do
+	if [ -f "/usr/share/v2ray/$f" ] && [ ! -e "/usr/share/dae/$f" ]; then
+		ln -s "/usr/share/v2ray/$f" "/usr/share/dae/$f" 2>/dev/null || true
+	fi
+done
+exit 0

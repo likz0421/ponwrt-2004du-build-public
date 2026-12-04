@@ -1,0 +1,8 @@
+#!/bin/sh
+# Firmware ships with the transparent proxy OFF. The rc.d link is removed so
+# no boot-time start is attempted, and the UCI flag stays explicit for LuCI.
+/etc/init.d/dae disable >/dev/null 2>&1 || true
+rm -f /etc/rc.d/S99dae /etc/rc.d/K01dae
+uci -q set dae.config.enabled='0'
+uci -q commit dae
+exit 0
