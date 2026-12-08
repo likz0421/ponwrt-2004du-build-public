@@ -1,0 +1,13 @@
+#!/bin/sh
+# Safety net for the boot-time network guard.
+#
+# The image already ships /etc/rc.d/S11pon-network-guard (see the package
+# Makefile), because a package postinst is skipped while the rootfs is
+# assembled and therefore cannot enable an init script there.
+#
+# This re-creates the symlink if it is ever lost: a config-preserving
+# sysupgrade, or an opkg install on a running system.
+[ -x /etc/init.d/pon-network-guard ] || exit 0
+[ -e /etc/rc.d/S11pon-network-guard ] || /etc/init.d/pon-network-guard enable >/dev/null 2>&1
+
+exit 0

@@ -46,12 +46,20 @@ endef
 
 define Package/pon-onu-backup/install
 	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/libexec $(1)/etc/config \
-		$(1)/etc/init.d
+		$(1)/etc/init.d $(1)/etc/rc.d $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/usr/sbin/pon-onu-backup $(1)/usr/sbin/pon-onu-backup
 	$(INSTALL_BIN) ./files/usr/libexec/pon-onu-backup-identity $(1)/usr/libexec/pon-onu-backup-identity
 	$(INSTALL_BIN) ./files/usr/libexec/pon-provision $(1)/usr/libexec/pon-provision
 	$(INSTALL_BIN) ./files/etc/init.d/pon-network-guard $(1)/etc/init.d/pon-network-guard
 	$(INSTALL_DATA) ./files/etc/config/pon-onu-backup $(1)/etc/config/pon-onu-backup
+	# The guard has to be enabled inside the image itself: while the rootfs is
+	# assembled IPKG_INSTROOT is set, so the postinst below never runs and an
+	# init script shipped only in /etc/init.d would stay disabled on a freshly
+	# flashed router. Without this link a bricked /etc/config/network would
+	# never heal itself.
+	ln -sf ../init.d/pon-network-guard $(1)/etc/rc.d/S11pon-network-guard
+	$(INSTALL_BIN) ./files/etc/uci-defaults/95-pon-network-guard \
+		$(1)/etc/uci-defaults/95-pon-network-guard
 endef
 
 # The guard must run on every boot, including the very first one, and the

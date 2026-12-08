@@ -8,10 +8,11 @@
 # unreachable and the only way back is failsafe or a reflash. The PON/ONU
 # provisioning flow used to be able to produce exactly that state.
 #
-# This runs before /etc/init.d/network (START=20) and makes the file loadable
-# again from, in order: the last known-good snapshot taken by pon-provision,
-# then a fresh /bin/config_generate run (which reads /etc/board.json and is
-# already patched by the build to hand out 10.1.1.1 on the LAN).
+# This runs before /etc/init.d/network (START=90, netifd) and makes the file
+# loadable again from, in order: the last known-good snapshot taken by
+# pon-provision, then a fresh /bin/config_generate run (which reads
+# /etc/board.json and is already patched by the build to hand out 10.1.1.1 on
+# the LAN).
 #
 # It never touches a network config that already loads.
 

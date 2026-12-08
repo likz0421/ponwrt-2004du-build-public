@@ -162,7 +162,7 @@ fetch_pononu "$PON_ONU_LUCI_PKG" "$PON_ONU_LUCI_SHA256" /tmp/pon-onu-src/luci
 
 P="$ROOT/openwrt/package/pon-onu-backup"
 mkdir -p "$P/files/usr/sbin" "$P/files/usr/libexec" "$P/files/etc/config" \
-  "$P/files/etc/init.d"
+  "$P/files/etc/init.d" "$P/files/etc/uci-defaults"
 cp "$ROOT/packages/pon-onu-backup/Makefile" "$P/Makefile"
 cp /tmp/pon-onu-src/cli/data/usr/sbin/pon-onu-backup "$P/files/usr/sbin/pon-onu-backup"
 cp /tmp/pon-onu-src/cli/data/usr/libexec/pon-onu-backup-identity "$P/files/usr/libexec/pon-onu-backup-identity"
@@ -174,11 +174,14 @@ cp "$ROOT/packages/pon-onu-backup/files/usr/libexec/pon-provision" \
   "$P/files/usr/libexec/pon-provision"
 cp "$ROOT/packages/pon-onu-backup/files/etc/init.d/pon-network-guard" \
   "$P/files/etc/init.d/pon-network-guard"
+cp "$ROOT/packages/pon-onu-backup/files/etc/uci-defaults/95-pon-network-guard" \
+  "$P/files/etc/uci-defaults/95-pon-network-guard"
 # The published package ships 0644 for both executables; that is a known
 # upstream packaging bug (its install.sh chmods them afterwards). Fixing it
 # here means a plain opkg install from the image is already usable.
 chmod 0755 "$P/files/usr/sbin/pon-onu-backup" "$P/files/usr/libexec/pon-onu-backup-identity" \
-  "$P/files/usr/libexec/pon-provision" "$P/files/etc/init.d/pon-network-guard"
+  "$P/files/usr/libexec/pon-provision" "$P/files/etc/init.d/pon-network-guard" \
+  "$P/files/etc/uci-defaults/95-pon-network-guard"
 
 P="$ROOT/openwrt/package/luci-app-pon-onu-backup"
 mkdir -p "$P/files"

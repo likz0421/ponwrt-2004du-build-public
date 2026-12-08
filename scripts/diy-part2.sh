@@ -209,6 +209,17 @@ grep -q 'INSTALL_BIN) ./files/etc/init.d/pon-network-guard' package/pon-onu-back
   || { echo "ERROR: pon-network-guard would not be installed executable"; exit 1; }
 grep -q 'pon-network-guard enable' package/pon-onu-backup/Makefile \
   || { echo "ERROR: pon-network-guard would not be enabled at install time"; exit 1; }
+# postinst is skipped while the rootfs is assembled (IPKG_INSTROOT is set), so
+# the boot symlink has to be part of the image or the guard never runs on a
+# freshly flashed router.
+grep -q 'rc.d/S11pon-network-guard' package/pon-onu-backup/Makefile \
+  || { echo "ERROR: pon-network-guard is not enabled inside the image"; exit 1; }
+grep -q 'INSTALL_BIN) ./files/etc/uci-defaults/95-pon-network-guard' package/pon-onu-backup/Makefile \
+  || { echo "ERROR: the pon-network-guard enable fallback is not installed"; exit 1; }
+[ -f package/pon-onu-backup/files/etc/uci-defaults/95-pon-network-guard ] \
+  || { echo "ERROR: the pon-network-guard enable fallback is missing"; exit 1; }
+grep -q '^START=11$' package/pon-onu-backup/files/etc/init.d/pon-network-guard \
+  || { echo "ERROR: pon-network-guard must run before netifd (START=11)"; exit 1; }
 grep -q 'b.disabled = running && healthy' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
   && { echo "ERROR: DaeStudio start button is still disabled from status"; exit 1; }
 grep -q 'b.disabled = false' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
