@@ -91,13 +91,46 @@ function row(key, value, mono) {
 	]);
 }
 
+/* Every RPC call is bounded. rpcd can block for a long time while an init
+ * script restarts a service, and LuCI's own XHR timeout is far longer than
+ * anyone will wait — an unbounded call is what used to leave the header
+ * buttons greyed out forever after a failed start. */
+function withTimeout(promise, ms, label) {
+	return new Promise(function(resolve, reject) {
+		var settled = false;
+		var timer = setTimeout(function() {
+			if (settled)
+				return;
+			settled = true;
+			reject(new Error((label || '请求') + '超时（' + (ms / 1000) + ' 秒）'));
+		}, ms);
+
+		promise.then(function(v) {
+			if (settled)
+				return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(v);
+		}, function(e) {
+			if (settled)
+				return;
+			settled = true;
+			clearTimeout(timer);
+			reject(e);
+		});
+	});
+}
+
 function panelUrl() {
 	return 'http://' + window.location.hostname + ':2023/';
 }
 
 return view.extend({
 	load: function() {
-		return callStatus().catch(function() { return {}; });
+		// Never let a slow rpcd stall the whole page: a status call that hangs
+		// used to leave the view on "正在加载视图" with no way to recover.
+		return withTimeout(callStatus(), 10000, '状态查询')
+			.catch(function() { return {}; });
 	},
 
 	render: function(status) {
@@ -157,8 +190,13 @@ return view.extend({
 						click: function() { self.handleService('start'); }
 					}, startLabel);
 					/* LuCI E() uses setAttribute, which treats disabled="false"
-					 * as disabled. Set the DOM property directly instead. */
-					b.disabled = running && healthy;
+					 * as disabled. Set the DOM property directly instead.
+					 *
+					 * The button is only disabled while an action is in flight
+					 * (see handleService). It must never be disabled from status
+					 * alone: an unreachable or stale status used to leave it grey
+					 * with no way to recover short of a reboot. */
+					b.disabled = false;
 					return b;
 				})(),
 				(function() {
@@ -166,7 +204,7 @@ return view.extend({
 						class: 'btn cbi-button cbi-button-negative',
 						click: function() { self.handleService('stop'); }
 					}, '停止');
-					b.disabled = !running;
+					b.disabled = false;
 					return b;
 				})(),
 				(function() {
@@ -174,7 +212,7 @@ return view.extend({
 						class: 'btn cbi-button',
 						click: function() { self.handleService('restart'); }
 					}, '重启');
-					b.disabled = !running;
+					b.disabled = false;
 					return b;
 				})(),
 				E('button', {
@@ -290,7 +328,7 @@ return view.extend({
 		if (this.doctor === null) {
 			setContent(this.bodyEl, E('div', { class: 'ds-empty' }, '正在检查…'));
 
-			callDoctor().then(function(res) {
+			withTimeout(callDoctor(), 20000, '系统自检').then(function(res) {
 				self.doctor = (res && res.checks) || [];
 				if (self.tab === 'doctor')
 					self.renderDoctor();
@@ -393,12 +431,12 @@ return view.extend({
 		var self = this;
 		var call = (source === 'core') ? callLogsCore : callLogsPanel;
 
-		call().then(function(res) {
+		withTimeout(call, 15000, '读取日志').then(function(res) {
 			self.logs[source] = (res && res.lines) || [];
 			if (self.tab === 'logs' && self.logSource === source)
 				self.renderLogs();
 		}).catch(function() {
-			self.logs[source] = [ '读取日志失败，请检查 rpcd 是否正常' ];
+			self.logs[source] = [ '读取日志失败或超时，请检查 rpcd 是否正常' ];
 			if (self.tab === 'logs' && self.logSource === source)
 				self.renderLogs();
 		});
@@ -417,33 +455,43 @@ return view.extend({
 		var label = (action === 'start') ? (repairing ? '修复' : '启动')
 			: (action === 'stop') ? '停止' : '重启';
 
-		/* No modal here on purpose: the service call can take a few seconds and
-		   blocking the page would hide the progress notification. Buttons are
-		   disabled while the call is in flight and the header is rebuilt from a
-		   fresh status afterwards, which re-enables them from real state. */
-		Array.prototype.forEach.call(
-			this.headEl.querySelectorAll('button'),
-			function(b) { b.disabled = true; });
+		/* Buttons are disabled only while the call is in flight, and are
+		 * re-enabled unconditionally afterwards. Previously a call that never
+		 * settled (rpcd blocking on the init script) left every button grey
+		 * with no way back, which is what "启动按钮是灰色" was. */
+		var buttons = Array.prototype.slice.call(
+			this.headEl.querySelectorAll('button'));
+		buttons.forEach(function(b) { b.disabled = true; });
 
 		ui.addNotification(null, E('p', {}, '正在' + label + '服务…'), 'info');
 
-		return call().then(function(res) {
+		var restore = function() {
+			buttons.forEach(function(b) { b.disabled = false; });
+		};
+
+		return withTimeout(call(), 30000, label).then(function(res) {
 			if (res && res.ok === true) {
 				ui.addNotification(null, E('p', {}, '服务已' + label), 'info');
+			}
+			else {
+				ui.addNotification(null,
+					E('p', {}, label + '失败，请查看 /tmp/luci.daedctl.log'), 'danger');
+			}
 
-				return callStatus().then(function(s) {
-					self.status = s || {};
+			return withTimeout(callStatus(), 10000, '状态查询')
+				.then(function(s) { self.status = s || {}; })
+				.catch(function() { self.status = {}; })
+				.then(function() {
+					restore();
 					self.renderHead();
 					if (self.tab === 'overview')
 						self.renderOverview();
 				});
-			}
-
-			ui.addNotification(null,
-				E('p', {}, label + '失败，请查看 /tmp/luci.daedctl.log'), 'danger');
-			self.renderHead();
 		}).catch(function(err) {
 			ui.addNotification(null, E('p', {}, '调用失败：' + err), 'danger');
+
+			self.status = {};
+			restore();
 			self.renderHead();
 		});
 	},
@@ -453,7 +501,7 @@ return view.extend({
 
 		setContent(this.updateBox, E('div', { class: 'ds-alert info' }, '正在查询 GitHub…'));
 
-		return callCheckUpdate().then(function(res) {
+		return withTimeout(callCheckUpdate(), 25000, '检查更新').then(function(res) {
 			self.update = res || {};
 
 			if (self.update.error) {

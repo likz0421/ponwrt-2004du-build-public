@@ -1,0 +1,103 @@
+#!/bin/sh
+# Guarded wrapper around `pon-onu-backup provision`.
+#
+# Why this exists
+# ---------------
+# The CLI rewrites /etc/config/network with its own UCI serialiser. That
+# serialiser escapes a single quote as \' and a backslash as \\, but libuci's
+# single-quoted parser (parse_single_quote in uci/file.c) has NO backslash
+# handling at all: the value ends at the very next ' and whatever follows is
+# parsed as a new command. The whole file then fails to load, so every
+# uci/get call returns ubus code 9 and the LAN interface, DHCP and the entire
+# LuCI "网络 / 接口" page go down together. A router whose only uplink is the
+# PON link is then unreachable.
+#
+# So we do not trust the CLI's own success report. Snapshot both files first,
+# run the CLI, then ask the real uci whether the result still loads. Anything
+# that does not load is rolled back immediately and reported as an error.
+#
+# Output is one JSON object on stdout, same contract as the CLI itself.
+
+CLI=/usr/sbin/pon-onu-backup
+BAK_DIR=/etc/pon-onu-backup/provision-guard
+ERR_LOG=/tmp/pon-provision.err
+
+log() { logger -t pon-provision "$*" 2>/dev/null; }
+
+# JSON-escape a short single-line message (no quotes/backslashes expected,
+# but strip them anyway so the payload can never become invalid JSON).
+json_str() {
+	printf '%s' "$1" | tr -d '"\\' | tr -d '\000-\037'
+}
+
+emit_error() {
+	printf '{"ok":false,"error":"%s"}\n' "$(json_str "$1")"
+}
+
+uci_loads() {
+	# uci show <pkg> fails when the file is missing, empty or unparseable.
+	uci -q show "$1" >/dev/null 2>&1
+}
+
+cfg="$1"
+if [ -z "$cfg" ]; then
+	emit_error "缺少配置参数"
+	exit 1
+fi
+
+mkdir -p "$BAK_DIR" 2>/dev/null
+ts=$(date +%s 2>/dev/null)
+[ -n "$ts" ] || ts=0
+
+had_network=0
+had_pon=0
+[ -f /etc/config/network ] && cp -f /etc/config/network "$BAK_DIR/network.$ts" 2>/dev/null && had_network=1
+[ -f /etc/config/pon ] && cp -f /etc/config/pon "$BAK_DIR/pon.$ts" 2>/dev/null && had_pon=1
+
+# Keep the newest snapshot reachable under a stable name for the boot guard.
+[ "$had_network" = "1" ] && cp -f "$BAK_DIR/network.$ts" "$BAK_DIR/network.last" 2>/dev/null
+
+out=$("$CLI" provision --config "$cfg" 2>"$ERR_LOG")
+rc=$?
+
+rollback() {
+	log "rolling back: $1"
+	if [ "$had_network" = "1" ]; then
+		cp -f "$BAK_DIR/network.$ts" /etc/config/network 2>/dev/null
+	else
+		rm -f /etc/config/network 2>/dev/null
+	fi
+	if [ "$had_pon" = "1" ]; then
+		cp -f "$BAK_DIR/pon.$ts" /etc/config/pon 2>/dev/null
+	fi
+	/etc/init.d/network restart >/dev/null 2>&1
+}
+
+if [ "$rc" -ne 0 ]; then
+	# The CLI already failed; its JSON (if any) carries the real reason.
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out"
+	else
+		emit_error "配置写入失败（退出码 $rc）"
+	fi
+	exit "$rc"
+fi
+
+# The CLI claims success. Trust libuci instead.
+bad=""
+uci_loads network || bad="network"
+uci_loads pon || bad="$bad pon"
+
+if [ -n "$bad" ]; then
+	rollback "unparseable config: $bad"
+	emit_error "写入后配置无法被 uci 解析（$bad），已自动回滚到修改前的配置。请检查密码等字段中是否含有单引号或反斜杠。"
+	exit 1
+fi
+
+# Valid: hand the CLI's own report back to the caller untouched.
+if [ -n "$out" ]; then
+	printf '%s\n' "$out"
+else
+	printf '{"ok":true}\n'
+fi
+exit 0

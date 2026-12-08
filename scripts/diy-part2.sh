@@ -116,7 +116,13 @@ grep -q '! state_file_ok' package/daed-next/files/usr/libexec/rpcd/luci.daedctl 
   || { echo "ERROR: DaeStudio start RPC cannot recover invalid state"; exit 1; }
 [ -f package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js ] || { echo "ERROR: DaeStudio LuCI view missing"; exit 1; }
 grep -q 'b.disabled = running && healthy' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
-  || { echo "ERROR: DaeStudio start button can be stuck disabled"; exit 1; }
+  && { echo "ERROR: DaeStudio start button is still disabled from status"; exit 1; }
+grep -q 'b.disabled = false' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+  || { echo "ERROR: DaeStudio header buttons can be stuck disabled"; exit 1; }
+grep -q 'function withTimeout' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+  || { echo "ERROR: DaeStudio lost the RPC timeout wrapper"; exit 1; }
+grep -q 'var restore = function' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+  || { echo "ERROR: DaeStudio service handler cannot re-enable buttons"; exit 1; }
 grep -q 'luci.daedctl' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
   || { echo "ERROR: DaeStudio view does not call the control RPC"; exit 1; }
 grep -q 'check_update' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
@@ -178,8 +184,39 @@ grep -q '/usr/sbin/pon-onu-backup' package/luci-app-pon-onu-backup/files/usr/sha
   || { echo "ERROR: pon-onu-backup ACL does not grant the CLI"; exit 1; }
 grep -q 'withTimeout' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
   || { echo "ERROR: pon-onu-backup main.js lost the timeout patch"; exit 1; }
+grep -q 'function execTimeout' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
+  || { echo "ERROR: pon-onu-backup main.js lost the exec timeout wrapper"; exit 1; }
+grep -q 'execCli(PROVISION_CLI' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
+  || { echo "ERROR: pon-onu-backup provisioning bypasses the guarded wrapper"; exit 1; }
+grep -q 'fs.stat(UPLOAD_PATH)' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
+  || { echo "ERROR: pon-onu-backup upload no longer verifies the file"; exit 1; }
+grep -q '/usr/libexec/pon-provision' package/luci-app-pon-onu-backup/files/usr/share/rpcd/acl.d/luci-app-pon-onu-backup.json \
+  || { echo "ERROR: pon-onu-backup ACL does not grant the guarded wrapper"; exit 1; }
+
+# The provisioning guard and the boot-time network self-heal are what keep a
+# bad write to /etc/config/network from taking LAN + DHCP + LuCI down.
+[ -x package/pon-onu-backup/files/usr/libexec/pon-provision ] \
+  || { echo "ERROR: pon-provision guard missing or not executable"; exit 1; }
+[ -x package/pon-onu-backup/files/etc/init.d/pon-network-guard ] \
+  || { echo "ERROR: pon-network-guard init script missing or not executable"; exit 1; }
+grep -q 'uci -q show network' package/pon-onu-backup/files/usr/libexec/pon-provision \
+  || { echo "ERROR: pon-provision does not validate with the real uci"; exit 1; }
+grep -q 'config_generate' package/pon-onu-backup/files/etc/init.d/pon-network-guard \
+  || { echo "ERROR: pon-network-guard cannot regenerate a broken network config"; exit 1; }
+grep -q 'INSTALL_BIN) ./files/usr/libexec/pon-provision' package/pon-onu-backup/Makefile \
+  || { echo "ERROR: pon-provision would not be installed executable"; exit 1; }
+grep -q 'INSTALL_BIN) ./files/etc/init.d/pon-network-guard' package/pon-onu-backup/Makefile \
+  || { echo "ERROR: pon-network-guard would not be installed executable"; exit 1; }
+grep -q 'pon-network-guard enable' package/pon-onu-backup/Makefile \
+  || { echo "ERROR: pon-network-guard would not be enabled at install time"; exit 1; }
 grep -q 'b.disabled = running && healthy' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
-  || { echo "ERROR: DaeStudio start button can be stuck disabled"; exit 1; }
+  && { echo "ERROR: DaeStudio start button is still disabled from status"; exit 1; }
+grep -q 'b.disabled = false' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+  || { echo "ERROR: DaeStudio header buttons can be stuck disabled"; exit 1; }
+grep -q 'function withTimeout' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+  || { echo "ERROR: DaeStudio lost the RPC timeout wrapper"; exit 1; }
+grep -q 'var restore = function' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+  || { echo "ERROR: DaeStudio service handler cannot re-enable buttons"; exit 1; }
 grep -q 'etc/config/pon-onu-backup' package/pon-onu-backup/Makefile \
   || { echo "ERROR: pon-onu-backup config is not a conffile"; exit 1; }
 

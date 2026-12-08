@@ -161,82 +161,38 @@ fetch_pononu "$PON_ONU_CLI_PKG" "$PON_ONU_CLI_SHA256" /tmp/pon-onu-src/cli
 fetch_pononu "$PON_ONU_LUCI_PKG" "$PON_ONU_LUCI_SHA256" /tmp/pon-onu-src/luci
 
 P="$ROOT/openwrt/package/pon-onu-backup"
-mkdir -p "$P/files/usr/sbin" "$P/files/usr/libexec" "$P/files/etc/config"
+mkdir -p "$P/files/usr/sbin" "$P/files/usr/libexec" "$P/files/etc/config" \
+  "$P/files/etc/init.d"
 cp "$ROOT/packages/pon-onu-backup/Makefile" "$P/Makefile"
 cp /tmp/pon-onu-src/cli/data/usr/sbin/pon-onu-backup "$P/files/usr/sbin/pon-onu-backup"
 cp /tmp/pon-onu-src/cli/data/usr/libexec/pon-onu-backup-identity "$P/files/usr/libexec/pon-onu-backup-identity"
 cp /tmp/pon-onu-src/cli/data/etc/config/pon-onu-backup "$P/files/etc/config/pon-onu-backup"
+# Ours, not upstream's: the provisioning guard and the boot-time network
+# self-heal. Both exist because the CLI's own UCI serialiser can leave
+# /etc/config/network unparseable, which takes LAN + DHCP + LuCI down together.
+cp "$ROOT/packages/pon-onu-backup/files/usr/libexec/pon-provision" \
+  "$P/files/usr/libexec/pon-provision"
+cp "$ROOT/packages/pon-onu-backup/files/etc/init.d/pon-network-guard" \
+  "$P/files/etc/init.d/pon-network-guard"
 # The published package ships 0644 for both executables; that is a known
 # upstream packaging bug (its install.sh chmods them afterwards). Fixing it
 # here means a plain opkg install from the image is already usable.
-chmod 0755 "$P/files/usr/sbin/pon-onu-backup" "$P/files/usr/libexec/pon-onu-backup-identity"
+chmod 0755 "$P/files/usr/sbin/pon-onu-backup" "$P/files/usr/libexec/pon-onu-backup-identity" \
+  "$P/files/usr/libexec/pon-provision" "$P/files/etc/init.d/pon-network-guard"
 
 P="$ROOT/openwrt/package/luci-app-pon-onu-backup"
 mkdir -p "$P/files"
 cp "$ROOT/packages/luci-app-pon-onu-backup/Makefile" "$P/Makefile"
 cp -a /tmp/pon-onu-src/luci/data/. "$P/files/"
 
-# Patch main.js: add timeout to load() so a hanging CLI never blocks the page.
-# The upstream v1.0.14 load() uses Promise.all with fs.exec calls; if the CLI
-# hangs (e.g. PON link query timeout), Promise.all never resolves and the
-# LuCI page is stuck on "loading" forever. Wrap each call with a timeout.
+# Patch the LuCI view and ACL: bounded exec calls, a load() that can never
+# reject, provisioning through the guard, and an upload handler that verifies
+# the file actually landed. See scripts/patch-pon-luci.py for the rationale.
 PON_JS="$P/files/www/luci-static/resources/view/pon-onu-backup/main.js"
-python3 - "$PON_JS" <<'PYEOF'
-import sys, re
-p = sys.argv[1]
-src = open(p, encoding='utf-8').read()
-
-# Add withTimeout helper after the optional() function
-helper = """
-/* Timeout wrapper: if a CLI call hangs, resolve with fallback instead of
- * blocking the page forever. LuCI's fs.exec has no built-in timeout. */
-function withTimeout(promise, ms, fallback) {
-	function timeout() {
-		return new Promise(function(resolve) {
-			setTimeout(function() { resolve(fallback); }, ms);
-		});
-	}
-	return Promise.race([promise, timeout()]);
-}
-"""
-anchor = "function ensureStylesheet() {"
-if helper.strip() not in src and anchor in src:
-    src = src.replace(anchor, helper + "\n" + anchor, 1)
-
-# Wrap run() calls in load() with withTimeout
-old_load = """\tload: function() {
-\t\t// 只做本地命令：status / link status / list / config show 都是毫秒级。
-\t\t// 关键：绝不在页面加载时执行 `update check`——它会联网访问 GitHub API
-\t\t// 并逐个尝试镜像，慢网/离线设备上耗时数十秒，触发 LuCI 的
-\t\t// "XHR request timed out" 弹窗，整页像坏了一样。改为点按钮才检查。
-\t\treturn Promise.all([
-\t\t\trun([ 'status' ]),
-\t\t\t// link status 依赖设备上的 ponctl/pondctl；它们若卡住不应阻塞整页
-\t\t\toptional([ 'link', 'status' ], { detail: null }),
-\t\t\trun([ 'list' ]),
-\t\t\toptional([ 'config', 'show' ], {})
-\t\t]).then(function(results) {"""
-new_load = """\tload: function() {
-\t\t// 只做本地命令：status / link status / list / config show 都是毫秒级。
-\t\t// 关键：绝不在页面加载时执行 `update check`——它会联网访问 GitHub API
-\t\t// 并逐个尝试镜像，慢网/离线设备上耗时数十秒，触发 LuCI 的
-\t\t// "XHR request timed out" 弹窗，整页像坏了一样。改为点按钮才检查。
-\t\t// 每个调用加 12 秒超时：CLI 挂起时不再阻塞整页，用 fallback 数据继续渲染。
-\t\treturn Promise.all([
-\t\t\twithTimeout(run([ 'status' ]), 12000, { version: '', backups: [] }),
-\t\t\twithTimeout(optional([ 'link', 'status' ], { detail: null }), 12000, { detail: null }),
-\t\t\twithTimeout(run([ 'list' ]), 12000, { backups: [] }),
-\t\t\twithTimeout(optional([ 'config', 'show' ], {}), 12000, {})
-\t\t]).then(function(results) {"""
-if old_load in src:
-    src = src.replace(old_load, new_load, 1)
-    print("patched load() with timeout")
-else:
-    print("ERROR: load() pattern not found in main.js; upstream format changed?")
-    sys.exit(1)
-
-open(p, 'w', encoding='utf-8').write(src)
-PYEOF
+PON_ACL="$P/files/usr/share/rpcd/acl.d/luci-app-pon-onu-backup.json"
+[ -s "$PON_JS" ] || { echo "ERROR: pon-onu-backup LuCI view missing"; exit 1; }
+[ -s "$PON_ACL" ] || { echo "ERROR: pon-onu-backup LuCI ACL missing"; exit 1; }
+python3 "$ROOT/scripts/patch-pon-luci.py" "$PON_JS" "$PON_ACL"
 
 PON_ONU_BIN="$ROOT/openwrt/package/pon-onu-backup/files/usr/sbin/pon-onu-backup"
 # e_machine of the ELF header must be 0xb7 (AArch64). Checking the raw header

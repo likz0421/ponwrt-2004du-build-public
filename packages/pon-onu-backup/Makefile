@@ -10,7 +10,7 @@ include $(TOPDIR)/rules.mk
 # so nothing binary lives in this repository.
 PKG_NAME:=pon-onu-backup
 PKG_VERSION:=1.0.14
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=likz0421
 PKG_BUILD_PARALLEL:=1
@@ -45,10 +45,27 @@ define Build/Compile
 endef
 
 define Package/pon-onu-backup/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/libexec $(1)/etc/config
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/libexec $(1)/etc/config \
+		$(1)/etc/init.d
 	$(INSTALL_BIN) ./files/usr/sbin/pon-onu-backup $(1)/usr/sbin/pon-onu-backup
 	$(INSTALL_BIN) ./files/usr/libexec/pon-onu-backup-identity $(1)/usr/libexec/pon-onu-backup-identity
+	$(INSTALL_BIN) ./files/usr/libexec/pon-provision $(1)/usr/libexec/pon-provision
+	$(INSTALL_BIN) ./files/etc/init.d/pon-network-guard $(1)/etc/init.d/pon-network-guard
 	$(INSTALL_DATA) ./files/etc/config/pon-onu-backup $(1)/etc/config/pon-onu-backup
+endef
+
+# The guard must run on every boot, including the very first one, and the
+# image is built with the init script already present but not enabled.
+define Package/pon-onu-backup/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || /etc/init.d/pon-network-guard enable 2>/dev/null
+exit 0
+endef
+
+define Package/pon-onu-backup/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || /etc/init.d/pon-network-guard disable 2>/dev/null
+exit 0
 endef
 
 $(eval $(call BuildPackage,pon-onu-backup))

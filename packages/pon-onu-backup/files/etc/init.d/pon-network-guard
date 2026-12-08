@@ -1,0 +1,71 @@
+#!/bin/sh /etc/rc.common
+# Boot-time self-heal for /etc/config/network.
+#
+# Why this exists
+# ---------------
+# If /etc/config/network is deleted or left unparseable, netifd has no LAN
+# interface at all: no bridge, no address, no DHCP. The router is then
+# unreachable and the only way back is failsafe or a reflash. The PON/ONU
+# provisioning flow used to be able to produce exactly that state.
+#
+# This runs before /etc/init.d/network (START=20) and makes the file loadable
+# again from, in order: the last known-good snapshot taken by pon-provision,
+# then a fresh /bin/config_generate run (which reads /etc/board.json and is
+# already patched by the build to hand out 10.1.1.1 on the LAN).
+#
+# It never touches a network config that already loads.
+
+START=11
+STOP=99
+
+BAK_DIR=/etc/pon-onu-backup/provision-guard
+BAK_NET="$BAK_DIR/network.last"
+
+log() { logger -t pon-network-guard "$*" 2>/dev/null; }
+
+network_loads() {
+	[ -s /etc/config/network ] || return 1
+	uci -q show network >/dev/null 2>&1
+}
+
+boot() {
+	mkdir -p "$BAK_DIR" 2>/dev/null
+
+	if network_loads; then
+		# Refresh the rescue copy while we know the file is good.
+		cp -f /etc/config/network "$BAK_NET" 2>/dev/null
+		return 0
+	fi
+
+	log "/etc/config/network is missing or unparseable; repairing"
+
+	# 1. Last known-good snapshot from the provisioning guard.
+	if [ -s "$BAK_NET" ]; then
+		cp -f "$BAK_NET" /etc/config/network 2>/dev/null
+		if network_loads; then
+			log "restored /etc/config/network from $BAK_NET"
+			return 0
+		fi
+		log "snapshot $BAK_NET did not load either; falling through"
+	fi
+
+	# 2. Regenerate from board.json. config_generate returns early when both
+	#    network and system exist, so the broken file has to go first.
+	if [ -x /bin/config_generate ]; then
+		rm -f /etc/config/network 2>/dev/null
+		/bin/config_generate >/dev/null 2>&1
+		if network_loads; then
+			log "regenerated /etc/config/network via config_generate"
+			cp -f /etc/config/network "$BAK_NET" 2>/dev/null
+			return 0
+		fi
+		log "config_generate did not produce a loadable network config"
+	fi
+
+	log "repair failed; the router may be unreachable (use failsafe mode)"
+	return 1
+}
+
+start() {
+	boot
+}
