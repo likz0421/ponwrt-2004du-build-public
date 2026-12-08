@@ -203,7 +203,7 @@ grep -q '/usr/libexec/pon-provision' package/luci-app-pon-onu-backup/files/usr/s
   || { echo "ERROR: pon-provision guard missing or not executable"; exit 1; }
 [ -x package/pon-onu-backup/files/etc/init.d/pon-network-guard ] \
   || { echo "ERROR: pon-network-guard init script missing or not executable"; exit 1; }
-grep -q 'uci -q show network' package/pon-onu-backup/files/usr/libexec/pon-provision \
+grep -qF 'uci -q show "$1"' package/pon-onu-backup/files/usr/libexec/pon-provision \
   || { echo "ERROR: pon-provision does not validate with the real uci"; exit 1; }
 grep -q 'config_generate' package/pon-onu-backup/files/etc/init.d/pon-network-guard \
   || { echo "ERROR: pon-network-guard cannot regenerate a broken network config"; exit 1; }
