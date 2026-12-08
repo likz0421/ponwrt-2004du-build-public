@@ -182,8 +182,12 @@ grep -q '"path": "pon-onu-backup/main"' package/luci-app-pon-onu-backup/files/us
   || { echo "ERROR: pon-onu-backup menu path invalid"; exit 1; }
 grep -q '/usr/sbin/pon-onu-backup' package/luci-app-pon-onu-backup/files/usr/share/rpcd/acl.d/luci-app-pon-onu-backup.json \
   || { echo "ERROR: pon-onu-backup ACL does not grant the CLI"; exit 1; }
-grep -q 'withTimeout' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
-  || { echo "ERROR: pon-onu-backup main.js lost the timeout patch"; exit 1; }
+# The hard timeout lives in execTimeout(), which run() wraps every CLI call in,
+# and load() catches each result so a hanging command can never block the page.
+grep -qF 'return execTimeout(CLI, args)' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
+  || { echo "ERROR: pon-onu-backup CLI calls lost the hard timeout"; exit 1; }
+grep -qF "run([ 'status' ]).catch" package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
+  || { echo "ERROR: pon-onu-backup load() can reject and block the page"; exit 1; }
 grep -q 'function execTimeout' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
   || { echo "ERROR: pon-onu-backup main.js lost the exec timeout wrapper"; exit 1; }
 grep -q 'execCli(PROVISION_CLI' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
