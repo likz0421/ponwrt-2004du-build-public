@@ -211,9 +211,11 @@ jobs:
         [ -f package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js ] \
           || { echo "ERROR: DaeStudio LuCI view missing"; exit 1; }
         grep -q 'b.disabled = running && healthy' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
-          || { echo "ERROR: DaeStudio start button can be stuck disabled"; exit 1; }
-        grep -q 'withTimeout' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
-          || { echo "ERROR: pon-onu-backup main.js lost the timeout patch"; exit 1; }
+          && { echo "ERROR: DaeStudio start button is still disabled from status"; exit 1; }
+        grep -q 'b.disabled = false' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
+          || { echo "ERROR: DaeStudio header buttons can be stuck disabled"; exit 1; }
+        grep -qF 'return execTimeout(CLI, args)' package/luci-app-pon-onu-backup/files/www/luci-static/resources/view/pon-onu-backup/main.js \
+          || { echo "ERROR: pon-onu-backup CLI calls lost the hard timeout"; exit 1; }
         grep -q 'luci.daedctl' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
           || { echo "ERROR: DaeStudio view has no control RPC"; exit 1; }
         grep -q 'check_update' package/daed-next/files/www/luci-static/resources/view/daestudio/studio.js \
